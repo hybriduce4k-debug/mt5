@@ -23,8 +23,9 @@ type IndicatorName = "CCI" | "MACD";
 type ToolboxTab = "Trade" | "Exposure" | "History" | "News" | "Mailbox" | "Calendar" | "Company" | "Alerts" | "Articles" | "Code Base" | "Experts" | "Journal";
 type MarketTab = "Symbols" | "Details" | "Trading" | "Ticks";
 type NavigatorTab = "Common" | "Favorites" | "Chats";
-type Dialog = "order" | "chart" | "indicator" | "bot-inputs" | null;
+type Dialog = "order" | "chart" | "indicator" | "bot-inputs" | "bot-attach" | null;
 type ChartType = "candles" | "bars" | "line";
+type PaperBotAttachment = { symbol: string; timeframe: Timeframe; allowAlgoTrading: boolean };
 
 const initialCharts = ["EURUSD", "GBPUSD", "USDCHF", "USDJPY"];
 const initialTabOrder = ["EURUSD", "USDCHF", "GBPUSD", "USDJPY"];
@@ -538,14 +539,19 @@ function OrderDialog({ symbol, initialType, symbols, ticks, onClose, onSubmit }:
   </div>;
 }
 
-function PaperBotInputsDialog({ settings, symbols, onClose, onSave, onReset }: {
+function PaperBotInputsDialog({ settings, symbols, mode, attached, onClose, onSave, onAttach, onDetach, onReset }: {
   settings: PaperBotSettings;
   symbols: SymbolInfo[];
+  mode: "settings" | "attach";
+  attached: PaperBotAttachment | null;
   onClose(): void;
-  onSave(settings: PaperBotSettings): void;
+  onSave(settings: PaperBotSettings, allowAlgoTrading: boolean): void;
+  onAttach(settings: PaperBotSettings, allowAlgoTrading: boolean): void;
+  onDetach(): void;
   onReset(): void;
 }) {
   const [form, setForm] = useState(settings);
+  const [allowAlgoTrading, setAllowAlgoTrading] = useState(attached?.allowAlgoTrading ?? true);
   const [error, setError] = useState("");
 
   const submit = (event: FormEvent) => {
@@ -556,7 +562,8 @@ function PaperBotInputsDialog({ settings, symbols, onClose, onSave, onReset }: {
     if (!Number.isInteger(form.maxOpenPositions) || form.maxOpenPositions < 1) return setError("Maximum open positions must be at least one.");
     if (!Number.isInteger(form.maxSpreadPoints) || form.maxSpreadPoints < 0) return setError("Maximum spread must be a non-negative number of points.");
     if (![1, 10, 30, 60].includes(form.replaySpeed)) return setError("Choose a supported replay speed.");
-    onSave(form);
+    if (mode === "attach") onAttach(form, allowAlgoTrading);
+    else onSave(form, allowAlgoTrading);
     onClose();
   };
 
@@ -576,14 +583,17 @@ function PaperBotInputsDialog({ settings, symbols, onClose, onSave, onReset }: {
         <label>Max positions<input type="number" min="1" step="1" value={form.maxOpenPositions} onChange={event => updateNumber("maxOpenPositions", event.target.value)} /></label>
         <label>Max spread (points)<input type="number" min="0" step="1" value={form.maxSpreadPoints} onChange={event => updateNumber("maxSpreadPoints", event.target.value)} /></label>
         <label>Replay speed<select value={form.replaySpeed} onChange={event => setForm(current => ({ ...current, replaySpeed: Number(event.target.value) }))}><option value={1}>1x</option><option value={10}>10x</option><option value={30}>30x</option><option value={60}>60x</option></select></label>
-        <p className="form-note">EMA(9/21) signals use closed candles. This is mock-data simulation only; results can be gains or losses.</p>
+        <label className="ea-allow-trading"><input type="checkbox" checked={allowAlgoTrading} onChange={event => setAllowAlgoTrading(event.target.checked)} />Allow Algo Trading</label>
+        <p className="form-note">{attached ? `Currently attached to ${attached.symbol},${attached.timeframe}. ` : ""}This attaches the built-in Paper EMA bot to a chart. The browser simulates trades; it cannot execute .mq5 or .ex5 files.</p>
+        <p className="form-note">EMA(9/21) signals use closed candles. Simulated results can be gains or losses.</p>
         {error && <p className="form-error" role="alert">{error}</p>}
         <footer>
           <button type="button" className="reset-demo-button" onClick={() => {
             if (window.confirm("Reset the mock balance to 10,000 and clear open positions and MT5 history? Tradex closed-order history will remain.")) onReset();
           }}>Reset demo</button>
+          {attached && <button type="button" onClick={onDetach}>Detach</button>}
           <button type="button" onClick={onClose}>Cancel</button>
-          <button type="submit">Apply</button>
+          <button type="submit">{mode === "attach" ? "Attach to Chart" : "Apply"}</button>
         </footer>
       </form>
     </section>
@@ -598,6 +608,13 @@ export default function Page() {
   } = useTerminal();
   const [openMenu, setOpenMenu] = useState<MenuName | null>(null);
   const [activeChart, setActiveChart] = useState("EURUSD");
+  const [attachedPaperBot, setAttachedPaperBot] = useState<PaperBotAttachment | null>(() =>
+    paperBotEnabled ? {
+      symbol: paperBotSettings.symbol,
+      timeframe: paperBotSettings.timeframe,
+      allowAlgoTrading: true,
+    } : null,
+  );
   const [marketSelected, setMarketSelected] = useState("EURUSD");
   const [maximizedChart, setMaximizedChart] = useState<string | null>(null);
   const [chartSymbols, setChartSymbols] = useState(initialCharts);
@@ -718,6 +735,52 @@ export default function Page() {
     try { await action(); }
     catch (reason) { setErrorMessage(reason instanceof Error ? reason.message : "The requested action failed."); }
   };
+  const showPaperBotChart = (settings: PaperBotSettings) => {
+    setChartSymbols(current => {
+      if (current.includes(settings.symbol)) return current;
+      if (current.length < 4) return [...current, settings.symbol];
+      const activeIndex = current.indexOf(activeChart);
+      const replaceIndex = activeIndex < 0 ? current.length - 1 : activeIndex;
+      return current.map((name, index) => index === replaceIndex ? settings.symbol : name);
+    });
+    setMaximizedChart(null);
+    setActiveChart(settings.symbol);
+    setMarketSelected(settings.symbol);
+    void run(async () => {
+      await setSymbol(settings.symbol);
+      await setTf(settings.timeframe);
+    });
+  };
+  const savePaperBotSettings = (settings: PaperBotSettings, allowAlgoTrading: boolean) => {
+    setPaperBotSettings(settings);
+    if (attachedPaperBot) {
+      setAttachedPaperBot({ symbol: settings.symbol, timeframe: settings.timeframe, allowAlgoTrading });
+      showPaperBotChart(settings);
+    }
+  };
+  const attachPaperBot = (settings: PaperBotSettings, allowAlgoTrading: boolean) => {
+    setPaperBotSettings(settings);
+    setAttachedPaperBot({ symbol: settings.symbol, timeframe: settings.timeframe, allowAlgoTrading });
+    showPaperBotChart(settings);
+  };
+  const detachPaperBot = () => {
+    setAttachedPaperBot(null);
+    if (paperBotEnabled) setPaperBotEnabled(false);
+  };
+  const togglePaperBot = (enabled: boolean) => {
+    setErrorMessage("");
+    if (enabled) {
+      if (!attachedPaperBot) {
+        setErrorMessage("Attach the Paper EMA bot from Navigator > Common > Expert Advisors before enabling Algo Trading.");
+        return;
+      }
+      if (!attachedPaperBot.allowAlgoTrading) {
+        setErrorMessage("Enable Allow Algo Trading in the attached bot's settings first.");
+        return;
+      }
+    }
+    setPaperBotEnabled(enabled);
+  };
   const pickSymbol = (name: string) => {
     setActiveChart(name);
     setMarketSelected(name);
@@ -801,6 +864,7 @@ export default function Page() {
       setErrorMessage("The workspace must keep at least one chart open.");
       return;
     }
+    if (attachedPaperBot?.symbol === name) detachPaperBot();
     const next = chartSymbols.filter(item => item !== name);
     setChartSymbols(next);
     if (maximizedChart === name) setMaximizedChart(null);
@@ -824,7 +888,7 @@ export default function Page() {
         chartShift={chartShift}
         onChartShiftChange={setChartShift}
         algoTrading={paperBotEnabled}
-        onAlgoTradingChange={setPaperBotEnabled}
+        onAlgoTradingChange={togglePaperBot}
         onOpenOrder={openOrder}
         onOpenBotSettings={() => setDialog("bot-inputs")}
         onZoomIn={() => setZoom(value => Math.max(24, value - 12))}
@@ -850,7 +914,7 @@ export default function Page() {
             </button>
             {navigatorTab === "Common" ? <div className="navigator-tree">
               <details open><summary>Accounts</summary><span className="navigator-leaf">Demo #{account?.login ?? 10547291} — {account?.server ?? "Tradex-Demo"}</span></details>
-              <details open><summary>Expert Advisors</summary><button type="button" className="navigator-leaf" onClick={() => setDialog("bot-inputs")}>Paper EMA(9/21) Bot — mock only</button></details>
+              <details open><summary>Expert Advisors</summary><button type="button" className="navigator-leaf" onClick={() => setDialog("bot-attach")}>Paper EMA(9/21) Bot — {attachedPaperBot ? `attached to ${attachedPaperBot.symbol},${attachedPaperBot.timeframe}` : "mock only; click to attach"}</button></details>
               <details><summary>Indicators</summary><span className="navigator-leaf">Moving Average</span><span className="navigator-leaf">MACD</span><span className="navigator-leaf">CCI</span></details>
               <details><summary>Scripts</summary><span className="navigator-leaf">No scripts loaded</span></details>
             </div> : <div className="navigator-chat-space" />}
@@ -864,6 +928,7 @@ export default function Page() {
             return (
               <article className={`${activeChart === name ? "activechart" : ""} ${name === "GBPUSD" || name === "USDJPY" ? "reference-panel" : ""} ${maximizedChart === name ? "maximized-chart" : ""}`} key={name}>
                 <h3 onClick={() => pickSymbol(name)} onDoubleClick={() => setMaximizedChart(current => current === name ? null : name)}><i className="candle-head"><svg viewBox="0 0 20 22" aria-hidden="true"><path d="M5 1v20M2 5h6v11H2zM15 1v20m-3-15h6v11h-6z" /></svg></i>{name},{chartTf}<span>
+                  {attachedPaperBot?.symbol === name && <button type="button" className="ea-attached-badge" aria-label={`Paper EMA bot attached to ${name}`} title="Paper EMA bot attached" onClick={event => { event.stopPropagation(); setDialog("bot-inputs"); }}>EA</button>}
                   <button type="button" aria-label={`Minimize ${name} chart`} onClick={event => event.stopPropagation()}>—</button>
                   <button type="button" aria-label={`${maximizedChart === name ? "Restore" : "Maximize"} ${name} chart`} onClick={event => { event.stopPropagation(); setMaximizedChart(current => current === name ? null : name); }}>□</button>
                   <button type="button" aria-label={`Close ${name} chart`} onClick={event => { event.stopPropagation(); closeChart(name); }}>×</button>
@@ -884,7 +949,17 @@ export default function Page() {
 
       {errorMessage && <div className="terminal-error" role="alert">{errorMessage}<button type="button" onClick={() => setErrorMessage("")}>×</button></div>}
       {dialog === "order" && <OrderDialog symbol={activeChart} initialType={initialOrderType} symbols={symbols} ticks={ticks} onClose={() => setDialog(null)} onSubmit={submitOrder} />}
-      {dialog === "bot-inputs" && <PaperBotInputsDialog settings={paperBotSettings} symbols={symbols} onClose={() => setDialog(null)} onSave={setPaperBotSettings} onReset={() => void run(async () => { await resetPaperDemo(); setDialog(null); })} />}
+      {(dialog === "bot-inputs" || dialog === "bot-attach") && <PaperBotInputsDialog
+        settings={paperBotSettings}
+        symbols={symbols}
+        mode={dialog === "bot-attach" ? "attach" : "settings"}
+        attached={attachedPaperBot}
+        onClose={() => setDialog(null)}
+        onSave={savePaperBotSettings}
+        onAttach={attachPaperBot}
+        onDetach={detachPaperBot}
+        onReset={() => void run(async () => { await resetPaperDemo(); setDialog(null); })}
+      />}
       {dialog === "chart" && <div className="dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setDialog(null); }}>
         <section className="terminal-dialog" role="dialog" aria-modal="true" aria-labelledby="chart-dialog-title">
           <header><b id="chart-dialog-title">New Chart</b><button type="button" onClick={() => setDialog(null)}>×</button></header>

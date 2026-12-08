@@ -183,6 +183,8 @@ nav{z-index:20;display:flex;background:#201f20;border-bottom:1px solid #333}
 .bot-inputs-dialog{max-height:min(90vh,760px);overflow:auto}
 .bot-inputs-dialog form>footer{justify-content:space-between}
 .bot-inputs-dialog .reset-demo-button{margin-right:auto;border-color:#8b4141;color:#ffb5b5}
+.terminal-dialog form>label.ea-allow-trading{display:flex;grid-template-columns:none;gap:8px}
+.terminal-dialog form>label.ea-allow-trading input{width:14px;height:14px;accent-color:#0783fc}
 .terminal-error{position:fixed;z-index:110;right:14px;bottom:40px;display:flex;align-items:center;gap:14px;max-width:min(500px,calc(100vw - 28px));padding:10px 12px;border:1px solid #a34a4a;background:#402424;color:#ffd2d2}
 .terminal-error button{border:0;background:transparent;color:inherit;font-size:18px}
 
@@ -297,6 +299,7 @@ nav{z-index:20;display:flex;background:#201f20;border-bottom:1px solid #333}
 .chart-indicator-icon:before{content:"";position:absolute;left:2px;right:2px;top:2px;height:7px;background:repeating-linear-gradient(to bottom,#178ed0 0 1px,transparent 1px 3px)}
 .charts h3>span{display:flex;align-items:center;gap:8px;letter-spacing:0}
 .charts h3>span button{width:20px;margin:0!important;padding:0;color:#999;font-size:16px!important}
+.charts h3>span button.ea-attached-badge{width:24px;padding:0 3px;border:1px solid #246f5c;color:#60d4ae;font-size:10px!important;line-height:16px}
 .charts article.reference-panel{padding:1px;border:1px solid #555;border-radius:0;background:#000;box-shadow:none}
 .charts article.reference-panel>h3{height:27px;padding:0 8px;background:#0b1520;color:#aeb8c2;font:12px Arial,"Segoe UI",sans-serif}
 .charts article.reference-panel>h3 .candle-head{width:18px;height:20px;margin-right:5px}
