@@ -4,14 +4,16 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTerminal } from "@/store/useTerminal";
 import { service } from "@/services";
 import { MenuBar, TitleBar, Toolbar } from "./components/TerminalChrome";
+import { TIMEFRAMES } from "@/types";
 import type { Candle, Deal, OrderRequest, PendingOrder, PendingType, Position, SymbolInfo, Tick, Timeframe } from "@/types";
+import type { PaperBotSettings } from "@/store/paperBotStrategy";
 
 const menus = {
   File: ["New Chart ›", "Open Deleted ›", "Profiles ›", "—", "Close                     Ctrl+F4", "Save                       Ctrl+S", "Save as Picture", "Open Data Folder", "—", "Print", "Print Preview", "—", "Open an Account", "Login to Trade Account", "Exit"],
   View: ["Languages ›", "Color Themes ›", "—", "Toolbars ›", "✓  Status Bar", "✓  Charts Bar", "—", "Symbols      Ctrl+U", "Market Watch Ctrl+M", "Data Window  Ctrl+D", "Navigator    Ctrl+N", "Toolbox      Ctrl+T", "Strategy Tester Ctrl+R", "—", "Fullscreen F11"],
   Insert: ["Indicators ›", "Objects ›", "—", "Lines ›", "Channels ›", "Gann ›", "Fibonacci ›", "Elliott Wave ›", "Shapes ›", "Arrows ›", "—", "Text", "Text Label"],
   Charts: ["Depth Of Market Alt+B", "Indicator List Ctrl+I", "Objects ›", "—", "Bar Chart Alt+1", "Candlesticks Alt+2", "Line Chart Alt+3", "—", "Timeframes ›", "Templates ›", "—", "Grid Ctrl+G", "Auto Scroll", "Chart Shift", "Volumes Ctrl+K", "—", "Zoom In +", "Zoom Out -", "Properties F8"],
-  Tools: ["New Order F9", "—", "Strategy Tester Agents Manager F6", "MetaQuotes Language Editor F4", "Task Manager F2", "Global Variables F3", "—", "MQL5 Market", "MQL5 Signals", "Options Ctrl+O"],
+  Tools: ["New Order F9", "Paper Bot Inputs...", "—", "Strategy Tester Agents Manager F6", "MetaQuotes Language Editor F4", "Task Manager F2", "Global Variables F3", "—", "MQL5 Market", "MQL5 Signals", "Options Ctrl+O"],
   Window: ["Tile Windows Alt+R", "—", "Cascade", "Tile Horizontally", "Tile Vertically", "Arrange Icons", "Reset to Default", "—", "Resolution ›", "—", "✓  1 EURUSD,H1", "   2 USDCHF,H1", "   3 GBPUSD,H1", "   4 USDJPY,H1"],
   Help: ["Help Topics F1", "What is New", "MQL5 Telegram Channel", "Video Guides ›", "—", "MQL5 Web Trader", "MQL5 Documentation", "MQL5 AlgoBook", "MQL5 Articles", "MQL5 Code Base", "MQL5 Market", "MQL5 Quotes", "MQL5 Forum", "—", "MetaTrader 5 Mobile ›", "Check For Updates ›", "About"],
 } as const;
@@ -21,19 +23,57 @@ type IndicatorName = "CCI" | "MACD";
 type ToolboxTab = "Trade" | "Exposure" | "History" | "News" | "Mailbox" | "Calendar" | "Company" | "Alerts" | "Articles" | "Code Base" | "Experts" | "Journal";
 type MarketTab = "Symbols" | "Details" | "Trading" | "Ticks";
 type NavigatorTab = "Common" | "Favorites" | "Chats";
-type Dialog = "order" | "chart" | "indicator" | null;
+type Dialog = "order" | "chart" | "indicator" | "bot-inputs" | null;
 type ChartType = "candles" | "bars" | "line";
 
 const initialCharts = ["EURUSD", "GBPUSD", "USDCHF", "USDJPY"];
 const initialTabOrder = ["EURUSD", "USDCHF", "GBPUSD", "USDJPY"];
-const layoutStorageKey = "mt5-terminal-layout-v1";
-const toolboxTabs: ToolboxTab[] = ["Trade", "Exposure", "History", "News", "Mailbox", "Calendar", "Company", "Alerts", "Articles", "Code Base", "Experts", "Journal"];
+const chartFixtures: Record<string, {
+  start: number;
+  interval: number;
+  min: number;
+  max: number;
+  noise: number;
+  anchors: [number, number][];
+}> = {
+  EURUSD: {
+    start: Date.UTC(2024, 7, 20, 0, 35), interval: 5 * 60_000, min: 1.08234, max: 1.09084, noise: 0.00038,
+    anchors: [[0, 1.0845], [0.08, 1.0892], [0.16, 1.0861], [0.25, 1.0852], [0.34, 1.0864], [0.42, 1.0848], [0.5, 1.08245], [0.58, 1.0853], [0.67, 1.0862], [0.76, 1.0857], [0.84, 1.0871], [0.92, 1.0892], [0.96, 1.0884], [1, 1.0848]],
+  },
+  GBPUSD: {
+    start: 0, interval: 60 * 60_000, min: 1.26796, max: 1.27767, noise: 0.00038,
+    anchors: [[0, 1.2728], [0.1, 1.2751], [0.16, 1.2772], [0.22, 1.2757], [0.3, 1.2731], [0.4, 1.2736], [0.48, 1.2732], [0.55, 1.26825], [0.61, 1.2706], [0.68, 1.2738], [0.76, 1.27325], [0.81, 1.2728], [0.87, 1.2761], [0.92, 1.2771], [0.96, 1.274], [1, 1.2728]],
+  },
+  USDCHF: {
+    start: Date.UTC(2024, 7, 12, 0), interval: 60 * 60_000, min: 0.84010, max: 0.84617, noise: 0.00028,
+    anchors: [[0, 0.8422], [0.08, 0.8451], [0.15, 0.8459], [0.22, 0.8435], [0.3, 0.843], [0.38, 0.8438], [0.46, 0.8427], [0.51, 0.8402], [0.59, 0.8429], [0.68, 0.8437], [0.77, 0.8431], [0.84, 0.8445], [0.91, 0.8459], [0.96, 0.845], [1, 0.8434]],
+  },
+  USDJPY: {
+    start: 0, interval: 60 * 60_000, min: 148.842, max: 149.692, noise: 0.035,
+    anchors: [[0, 149.28], [0.1, 149.48], [0.16, 149.68], [0.22, 149.55], [0.3, 149.34], [0.4, 149.39], [0.48, 149.37], [0.55, 148.86], [0.61, 149.08], [0.68, 149.42], [0.76, 149.4], [0.81, 149.32], [0.87, 149.58], [0.92, 149.68], [0.96, 149.49], [1, 149.46]],
+  },
+};
+const layoutStorageKey = "mt5-terminal-layout-v3";
+const toolboxTabs: ToolboxTab[] = ["News", "Mailbox", "Calendar", "Alerts", "Articles", "Code Base", "Experts", "Journal", "Company", "Trade", "Exposure", "History"];
 const orderTypes: OrderRequest["type"][] = ["buy", "sell", "buy limit", "sell limit", "buy stop", "sell stop"];
+
+function defaultToolboxHeight(viewportHeight: number) {
+  return Math.max(200, Math.min(325, Math.round(viewportHeight * 0.4 - 107)));
+}
+
+function defaultMarketHeight(viewportHeight: number, toolboxHeight = defaultToolboxHeight(viewportHeight)) {
+  return Math.max(160, Math.min(485, Math.round(viewportHeight * 0.45), viewportHeight - 112 - toolboxHeight - 100));
+}
+
 const startupLogs = [
   ["2026.12.01 16:40:19.325", "Terminal", "MetaTrader 5 x64 build 6333 started for MetaQuotes Ltd."],
   ["2026.12.01 16:40:19.326", "Terminal", "Windows 11 build 26200, 12 x Intel Core 7 150U, AVX2, 3 / 15 Gb memory, 59 / 225 Gb disk, touchable, UAC, GMT+3"],
   ["2026.12.01 16:40:19.326", "Terminal", "C:\\Users\\neith\\AppData\\Roaming\\MetaQuotes\\Terminal\\DE08209F77C8CF37AD8BF550E51FF075"],
   ["2026.12.01 16:40:19.328", "MCP", "started on 127.0.0.1:22346"],
+  ["2026.12.07 09:47:31.309", "LiveUpdate", "new version build 6380 (IDE: 6380, Tester: 6380) is available"],
+  ["2026.12.07 09:48:46.292", "LiveUpdate", "'mt5clw64' downloaded (62061 kb)"],
+  ["2026.12.07 09:48:46.292", "LiveUpdate", "'mt5clw64' downloaded (30232 kb)"],
+  ["2026.12.07 09:48:51.715", "LiveUpdate", "'mt5clwts64' downloaded (11693 kb)"],
 ];
 
 function isPendingOrder(type: OrderRequest["type"]): type is PendingType {
@@ -46,8 +86,15 @@ function instrumentName(name: string) {
     GBPUSD: "Pound Sterling vs US Dollar",
     USDCHF: "US Dollar vs Swiss Franc",
     USDJPY: "US Dollar vs Yen",
+    USDCNH: "US Dollar vs Chinese Yuan",
     AUDUSD: "Australian Dollar vs US Dollar",
+    NZDUSD: "New Zealand Dollar vs US Dollar",
     USDCAD: "US Dollar vs Canadian Dollar",
+    USDSEK: "US Dollar vs Swedish Krona",
+    SP500m: "S&P 500 Index",
+    AMD: "Advanced Micro Devices",
+    MSFT: "Microsoft Corporation",
+    INTC: "Intel Corporation",
     XAUUSD: "Gold vs US Dollar",
     BTCUSD: "Bitcoin vs US Dollar",
     US30: "Dow Jones 30",
@@ -72,25 +119,41 @@ function formatChartTime(value: number, first: boolean) {
   return first ? `${day} ${month} ${date.getUTCFullYear()}` : `${day} ${month} ${hour}:${minute}`;
 }
 
-function seedCandles(name: string): Candle[] {
-  const seed = name === "EURUSD" ? 1.085 : name === "GBPUSD" ? 1.271 : name === "USDJPY" ? 149.4 : name === "USDCHF" ? 0.842 : 1;
+function seedCandles(name: string, timeframe: Timeframe): Candle[] {
+  const fixture = chartFixtures[name];
+  const length = name === "USDJPY" || name === "GBPUSD" ? 72 : name === "USDCHF" ? 160 : name === "EURUSD" ? 160 : 180;
+  const interval = timeframe === "M5" ? 5 * 60_000 : 60 * 60_000;
+  const start = fixture?.start ?? Date.UTC(2024, 7, 1);
   const scale = name === "USDJPY" ? 0.035 : name === "EURUSD" ? 0.0007 : name === "GBPUSD" ? 0.0008 : name === "USDCHF" ? 0.0005 : 0.001;
-  let price = seed;
-  return Array.from({ length: 72 }, (_, index) => {
-    const wave = Math.sin(index * 0.34) * scale * 0.65 + Math.cos(index * 0.13) * scale * 0.35;
-    const open = price;
-    const close = price + wave + Math.sin(index * 1.71) * scale * 0.55;
-    const high = Math.max(open, close) + scale * (0.35 + Math.abs(Math.sin(index * 2.2)) * 1.1);
-    const low = Math.min(open, close) - scale * (0.35 + Math.abs(Math.cos(index * 1.9)) * 1.1);
-    price = close;
-    return { t: index * 3600000, o: open, h: high, l: low, c: close };
+  const anchors = fixture?.anchors ?? [[0, 1], [0.25, 1 + scale], [0.5, 1 - scale], [0.75, 1 + scale / 2], [1, 1]];
+  let state = [...name].reduce((seed, character) => (seed * 31 + character.charCodeAt(0)) >>> 0, 0x5eed1234);
+  const random = () => {
+    state = (1664525 * state + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  let previousClose = anchors[0][1];
+  return Array.from({ length }, (_, index) => {
+    const progress = index / (length - 1);
+    let segment = 0;
+    while (segment < anchors.length - 2 && progress > anchors[segment + 1][0]) segment++;
+    const [startAt, startPrice] = anchors[segment];
+    const [endAt, endPrice] = anchors[segment + 1];
+    const trend = startPrice + (endPrice - startPrice) * ((progress - startAt) / (endAt - startAt));
+    const noise = fixture?.noise ?? scale * 0.3;
+    const close = index === length - 1 && name === "USDJPY"
+      ? 149.460
+      : trend + (random() - 0.5) * noise * 2;
+    const open = previousClose;
+    const high = Math.max(open, close) + random() * noise * 0.55;
+    const low = Math.min(open, close) - random() * noise * 0.55;
+    previousClose = close;
+    return { t: start + index * (fixture?.interval ?? interval), o: open, h: high, l: low, c: close };
   });
 }
 
-function Chart({ name, timeframe, candles = [], indicator, chartType, zoom, grid, onActivate }: {
+function Chart({ name, timeframe, indicator, chartType, zoom, grid, onActivate }: {
   name: string;
   timeframe: Timeframe;
-  candles?: Candle[];
   indicator?: IndicatorName;
   chartType: ChartType;
   zoom: number;
@@ -100,11 +163,12 @@ function Chart({ name, timeframe, candles = [], indicator, chartType, zoom, grid
   const referenceChart = name === "GBPUSD" || name === "USDJPY";
   const displayType = referenceChart ? "line" : chartType;
   const displayZoom = referenceChart ? 600 : zoom;
-  const data = candles.length ? candles.slice(-displayZoom) : seedCandles(name).slice(-displayZoom);
+  const fixture = chartFixtures[name];
+  const data = seedCandles(name, timeframe).slice(-displayZoom);
   const lows = data.map(candle => candle.l).sort((a, b) => a - b);
   const highs = data.map(candle => candle.h).sort((a, b) => a - b);
-  const min = lows[0];
-  const max = highs[highs.length - 1];
+  const min = fixture?.min ?? lows[0];
+  const max = fixture?.max ?? highs[highs.length - 1];
   const range = max - min || 1;
   const y = (value: number) => (1 - (Math.min(max, Math.max(min, value)) - min) / range) * height;
   const width = 1000;
@@ -141,13 +205,12 @@ function Chart({ name, timeframe, candles = [], indicator, chartType, zoom, grid
   const macdY = (value: number) => 4 + (macdMax - Math.max(macdMin, Math.min(macdMax, value))) / (macdMax - macdMin) * 36;
   const macdSignalPoints = macdSignal.map((value, index) => `${(index * (1000 / Math.max(1, macdSignal.length - 1))).toFixed(2)},${macdY(value).toFixed(2)}`).join(" ");
   const labels = referenceChart ? [max, (max + min) / 2, min] : [max, max - range / 3, max - range * 2 / 3, min];
-  const digits = name === "USDJPY" ? 3 : name === "XAUUSD" ? 2 : 5;
+  const digits = name === "USDJPY" || name === "USDSEK" || name === "USDCNH" ? 3 : name === "SP500m" || ["AMD", "MSFT", "INTC"].includes(name) ? (name === "SP500m" ? 1 : 2) : name === "XAUUSD" ? 2 : 5;
   const timeLabels = Array.from({ length: 6 }, (_, index) => {
     const candleIndex = Math.round(index * (data.length - 1) / 5);
     return { label: formatChartTime(data[candleIndex]?.t ?? 0, index === 0), position: index * 20 };
   });
   const current = data[data.length - 1];
-
   return (
     <div className={`chartbox ${indicator ? "with-indicator" : ""} ${referenceChart ? "reference-chart" : ""}`} onClick={onActivate}>
       <div className={`plot ${grid ? "" : "grid-hidden"}`}>
@@ -250,15 +313,17 @@ function MarketWatch({ symbols, ticks, selected, tab, onTab, onSelect, onOpenCha
           <div className="market-symbol-list">
           {symbols.map((item, index) => {
             const quote = ticks[item.name];
-            const movement = ({ EURUSD: "up", GBPUSD: "up", USDCHF: "down", USDJPY: "down", USDCNH: "down", AUDUSD: "up", NZDUSD: "up", USDCAD: "down", USDSEK: "down" } as Record<string, "up" | "down" | "unchanged">)[item.name] ?? (index % 3 === 0 ? "down" : "up");
+            const movement = ({ EURUSD: "down", GBPUSD: "up", USDCHF: "down", USDJPY: "up", USDCNH: "down", AUDUSD: "down", NZDUSD: "up", USDCAD: "down", USDSEK: "down", SP500m: "unchanged", AMD: "unchanged", MSFT: "unchanged", INTC: "unchanged" } as Record<string, "up" | "down" | "unchanged">)[item.name] ?? (index % 3 === 0 ? "down" : "up");
             const daily = movement === "unchanged" ? "0.00%" : movement === "up" ? "+1.33%" : "-0.54%";
             const dailyChange = ({ EURUSD: "+0.73%", GBPUSD: "+0.93%", USDJPY: "-1.34%", USDCNH: "-0.44%", NZDUSD: "+1.49%", USDSEK: "-0.66%" } as Record<string, string>)[item.name] ?? daily;
+            const isAsset = ["SP500m", "AMD", "MSFT", "INTC"].includes(item.name);
+            const assetIcon = item.name === "SP500m" ? "index" : "equity";
             return <button type="button" title={item.name} className={`quote ${selected === item.name ? "hilite" : ""}`} key={item.name} onClick={() => onSelect(item.name)} onDoubleClick={() => onOpenChart(item.name)} onContextMenu={event => {
               event.preventDefault();
               event.stopPropagation();
               setContextMenu({ symbol: item.name, x: Math.min(event.clientX, window.innerWidth - 180), y: Math.min(event.clientY, window.innerHeight - 132) });
             }}>
-              <span className={`market-arrow ${movement}`} aria-hidden="true">{movement === "unchanged" ? "•" : <svg viewBox="0 0 12 12"><path d={movement === "up" ? "M2 10 10 2M4 2h6v6" : "M2 2l8 8M4 10h6V4"} /></svg>}</span>
+              <span className={`market-arrow ${isAsset ? assetIcon : movement}`} aria-hidden="true">{isAsset ? "●" : movement === "unchanged" ? "•" : <svg viewBox="0 0 12 12"><path d={movement === "up" ? "M2 10 10 2M4 2h6v6" : "M2 2l8 8M4 10h6V4"} /></svg>}</span>
               <span className="quote-symbol">{item.name}</span>
               <span className={`quote-price ${movement}`}>{quote ? formatPrice(quote.bid, item.digits) : "—"}</span>
               <span className={`quote-price ${movement}`}>{quote ? formatPrice(quote.ask, item.digits) : "—"}</span>
@@ -359,6 +424,8 @@ function Toolbox({ tab, onTab, expanded, onToggle, onCloseDock, account, positio
         <main className={`tool-content ${tab === "Journal" ? "journal-content" : ""}`}>
           {tab === "Trade" && <>
             <div className="account-strip">
+              <span>Account <b>{account?.accountKind === "demo" ? `Demo #${account.login}` : "Simulation"}</b></span>
+              <span>Server <b>{account?.server ?? "Tradex-Demo"}</b></span>
               <span>Balance <b>{account?.balance.toFixed(2) ?? "—"}</b></span><span>Equity <b>{account?.equity.toFixed(2) ?? "—"}</b></span>
               <span>Margin <b>{account?.margin.toFixed(2) ?? "—"}</b></span><span>Free margin <b>{account?.freeMargin.toFixed(2) ?? "—"}</b></span>
               <span>Profit <b className={(account?.profit ?? 0) >= 0 ? "positive" : "negative"}>{account?.profit.toFixed(2) ?? "—"}</b></span>
@@ -368,8 +435,8 @@ function Toolbox({ tab, onTab, expanded, onToggle, onCloseDock, account, positio
             {pending.length > 0 && <><h4>Pending orders</h4><table className="terminal-table"><thead><tr><th>Symbol</th><th>Type</th><th>Volume</th><th>Price</th><th>S/L</th><th>T/P</th><th>Ticket</th><th>Action</th></tr></thead><tbody>{pending.map(item => <tr key={item.id}><td>{item.symbol}</td><td>{item.type}</td><td>{item.volume.toFixed(2)}</td><td>{formatPrice(item.price, digitsFor(item.symbol))}</td><td>{item.sl ? formatPrice(item.sl, digitsFor(item.symbol)) : "—"}</td><td>{item.tp ? formatPrice(item.tp, digitsFor(item.symbol)) : "—"}</td><td>{item.id}</td><td><button type="button" className="danger" onClick={() => onCancel(item.id)}>Cancel</button></td></tr>)}</tbody></table></>}</>}
           {tab === "Exposure" && <><header><span>Symbol</span><span>Net volume</span><span>Floating P/L</span></header>{Object.entries(exposure).length ? Object.entries(exposure).map(([name, value]) => <p className="data-row" key={name}><span>{name}</span><span>{value.volume.toFixed(2)}</span><span>{value.profit.toFixed(2)}</span></p>) : <p className="empty-row">No market exposure</p>}</>}
           {tab === "History" && <><header><span>Close time</span><span>Symbol</span><span>Type</span><span>Volume</span><span>Close price</span><span>Profit</span></header>{history.length ? history.slice(0, 100).map(deal => <p className="data-row" key={`${deal.id}-${deal.closeTime}`}><span>{formatTime(deal.closeTime)}</span><span>{deal.symbol}</span><span>{deal.type}</span><span>{deal.volume.toFixed(2)}</span><span>{formatPrice(deal.closePrice, digitsFor(deal.symbol))}</span><span>{deal.profit.toFixed(2)}</span></p>) : <p className="empty-row">No closed deals yet</p>}</>}
-          {tab === "Journal" && <><header><span>Time</span><span>Source</span><span>Message</span></header>{[...journal.map(item => [formatTime(item.time), "Trade", item.message]), ...startupLogs].map((row, index) => <p className="data-row journal-row" key={`${row[1]}-${index}`}><span>•　{row[0]}</span><span>{row[1]}</span><span>{row[2]}</span></p>)}</>}
-          {!["Trade", "Exposure", "History", "Journal"].includes(tab) && <InfoPanel tab={tab} />}
+          {tab === "Journal" && <><header><span>Time</span><span>Source</span><span>Message</span></header>{[...startupLogs, ...journal.map(item => [formatTime(item.time), "Trade", item.message])].map((row, index) => <p className="data-row journal-row" key={`${row[1]}-${index}`}><span>•　{row[0]}</span><span>{row[1]}</span><span>{row[2]}</span></p>)}</>}
+          {!["Trade", "Exposure", "History", "Journal"].includes(tab) && <InfoPanel tab={tab} journal={journal} />}
         </main>
         <footer>{toolboxTabs.map(name => <button type="button" className={tab === name ? "current" : ""} onClick={() => onTab(name)} key={name}>{name}</button>)}</footer>
       </div>
@@ -377,7 +444,7 @@ function Toolbox({ tab, onTab, expanded, onToggle, onCloseDock, account, positio
   );
 }
 
-function InfoPanel({ tab }: { tab: ToolboxTab }) {
+function InfoPanel({ tab, journal }: { tab: ToolboxTab; journal: { time: number; message: string }[] }) {
   const descriptions: Record<string, string> = {
     News: "Market headlines will appear here when a news feed is connected.",
     Company: "Broker and company information will appear here.",
@@ -386,8 +453,13 @@ function InfoPanel({ tab }: { tab: ToolboxTab }) {
     Alerts: "Price and indicator alerts are not configured.",
     Articles: "Trading articles will appear here.",
     "Code Base": "Community indicators and scripts will appear here.",
-    Experts: "Expert Advisor activity will appear here.",
   };
+  if (tab === "Experts") {
+    const botEntries = journal.filter(entry => entry.message.startsWith("Paper bot:") || entry.message.includes("Paper EMA"));
+    return botEntries.length
+      ? <>{botEntries.map((entry, index) => <p className="data-row expert-row" key={`${entry.time}-${index}`}><span>{formatTime(entry.time)}</span><span>{entry.message}</span></p>)}</>
+      : <div className="empty-panel"><b>Experts</b><span>Paper bot decisions and execution messages will appear here.</span></div>;
+  }
   return <div className="empty-panel"><b>{tab}</b><span>{descriptions[tab] ?? "No items to display."}</span></div>;
 }
 
@@ -466,38 +538,89 @@ function OrderDialog({ symbol, initialType, symbols, ticks, onClose, onSubmit }:
   </div>;
 }
 
+function PaperBotInputsDialog({ settings, symbols, onClose, onSave, onReset }: {
+  settings: PaperBotSettings;
+  symbols: SymbolInfo[];
+  onClose(): void;
+  onSave(settings: PaperBotSettings): void;
+  onReset(): void;
+}) {
+  const [form, setForm] = useState(settings);
+  const [error, setError] = useState("");
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (!Number.isFinite(form.volume) || form.volume <= 0) return setError("Lot size must be greater than zero.");
+    if (!Number.isInteger(form.stopLossPoints) || form.stopLossPoints <= 0) return setError("Stop loss must be a positive number of points.");
+    if (!Number.isInteger(form.takeProfitPoints) || form.takeProfitPoints <= 0) return setError("Take profit must be a positive number of points.");
+    if (!Number.isInteger(form.maxOpenPositions) || form.maxOpenPositions < 1) return setError("Maximum open positions must be at least one.");
+    if (!Number.isInteger(form.maxSpreadPoints) || form.maxSpreadPoints < 0) return setError("Maximum spread must be a non-negative number of points.");
+    if (![1, 10, 30, 60].includes(form.replaySpeed)) return setError("Choose a supported replay speed.");
+    onSave(form);
+    onClose();
+  };
+
+  const updateNumber = (key: "volume" | "stopLossPoints" | "takeProfitPoints" | "maxOpenPositions" | "maxSpreadPoints", value: string) => {
+    setForm(current => ({ ...current, [key]: Number(value) }));
+  };
+
+  return <div className="dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
+    <section className="terminal-dialog bot-inputs-dialog" role="dialog" aria-modal="true" aria-labelledby="bot-inputs-title">
+      <header><b id="bot-inputs-title">Paper Bot Inputs</b><button type="button" aria-label="Close paper bot inputs" onClick={onClose}>×</button></header>
+      <form onSubmit={submit}>
+        <label>Symbol<select value={form.symbol} onChange={event => setForm(current => ({ ...current, symbol: event.target.value }))}>{symbols.map(item => <option value={item.name} key={item.name}>{item.name}</option>)}</select></label>
+        <label>Timeframe<select value={form.timeframe} onChange={event => setForm(current => ({ ...current, timeframe: event.target.value as Timeframe }))}>{TIMEFRAMES.map(item => <option value={item} key={item}>{item}</option>)}</select></label>
+        <label>Lot size<input type="number" min="0.01" step="0.01" value={form.volume} onChange={event => updateNumber("volume", event.target.value)} /></label>
+        <label>Stop loss (points)<input type="number" min="1" step="1" value={form.stopLossPoints} onChange={event => updateNumber("stopLossPoints", event.target.value)} /></label>
+        <label>Take profit (points)<input type="number" min="1" step="1" value={form.takeProfitPoints} onChange={event => updateNumber("takeProfitPoints", event.target.value)} /></label>
+        <label>Max positions<input type="number" min="1" step="1" value={form.maxOpenPositions} onChange={event => updateNumber("maxOpenPositions", event.target.value)} /></label>
+        <label>Max spread (points)<input type="number" min="0" step="1" value={form.maxSpreadPoints} onChange={event => updateNumber("maxSpreadPoints", event.target.value)} /></label>
+        <label>Replay speed<select value={form.replaySpeed} onChange={event => setForm(current => ({ ...current, replaySpeed: Number(event.target.value) }))}><option value={1}>1x</option><option value={10}>10x</option><option value={30}>30x</option><option value={60}>60x</option></select></label>
+        <p className="form-note">EMA(9/21) signals use closed candles. This is mock-data simulation only; results can be gains or losses.</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <footer>
+          <button type="button" className="reset-demo-button" onClick={() => {
+            if (window.confirm("Reset the mock balance to 10,000 and clear open positions and MT5 history? Tradex closed-order history will remain.")) onReset();
+          }}>Reset demo</button>
+          <button type="button" onClick={onClose}>Cancel</button>
+          <button type="submit">Apply</button>
+        </footer>
+      </form>
+    </section>
+  </div>;
+}
+
 export default function Page() {
   const {
     symbols, ticks, candles, symbol, tf, account, positions, pending, history, journal,
-    paperBotEnabled, setPaperBotEnabled, setSymbol, setTf, init, order, modify, close, cancel,
+    paperBotEnabled, paperBotSettings, setPaperBotEnabled, setPaperBotSettings, resetPaperDemo,
+    setSymbol, setTf, init, order, modify, close, cancel,
   } = useTerminal();
   const [openMenu, setOpenMenu] = useState<MenuName | null>(null);
   const [activeChart, setActiveChart] = useState("EURUSD");
   const [marketSelected, setMarketSelected] = useState("EURUSD");
   const [maximizedChart, setMaximizedChart] = useState<string | null>(null);
   const [chartSymbols, setChartSymbols] = useState(initialCharts);
-  const [chartSeries, setChartSeries] = useState<Record<string, Candle[]>>({});
   const [marketTab, setMarketTab] = useState<MarketTab>("Symbols");
-  const [navigatorTab, setNavigatorTab] = useState<NavigatorTab>("Chats");
-  const [chatSearch, setChatSearch] = useState("");
   const [toolboxTab, setToolboxTab] = useState<ToolboxTab>("Journal");
   const [dialog, setDialog] = useState<Dialog>(null);
   const [newChartSymbol, setNewChartSymbol] = useState("EURUSD");
   const [indicatorChoice, setIndicatorChoice] = useState<IndicatorName | "None">("CCI");
   const [indicators, setIndicators] = useState<Record<string, IndicatorName | undefined>>({ GBPUSD: "CCI", USDJPY: "MACD" });
-  const [chartType, setChartType] = useState<ChartType>("candles");
-  const [zoom, setZoom] = useState(72);
+  const [chartType, setChartType] = useState<ChartType>("bars");
+  const [zoom, setZoom] = useState(300);
   const [grid, setGrid] = useState(true);
   const [autoScroll, setAutoScroll] = useState(true);
   const [chartShift, setChartShift] = useState(true);
   const [initialOrderType, setInitialOrderType] = useState<"buy" | "sell">("buy");
   const [showMarket, setShowMarket] = useState(true);
   const [showNavigator, setShowNavigator] = useState(true);
+  const [navigatorTab, setNavigatorTab] = useState<NavigatorTab>("Chats");
   const [showToolbox, setShowToolbox] = useState(true);
   const [toolboxExpanded, setToolboxExpanded] = useState(true);
-  const [leftWidth, setLeftWidth] = useState(356);
-  const [marketHeight, setMarketHeight] = useState(282);
-  const [toolboxHeight, setToolboxHeight] = useState(150);
+  const [leftWidth, setLeftWidth] = useState(355);
+  const [marketHeight, setMarketHeight] = useState(485);
+  const [toolboxHeight, setToolboxHeight] = useState(325);
   const [layoutReady, setLayoutReady] = useState(false);
   const [removedWatchSymbols, setRemovedWatchSymbols] = useState<string[]>([]);
   const [errorMessage, setErrorMessage] = useState("");
@@ -507,6 +630,8 @@ export default function Page() {
 
   useEffect(() => init(), [init]);
   useEffect(() => {
+    const responsiveToolboxHeight = defaultToolboxHeight(window.innerHeight);
+    const responsiveMarketHeight = defaultMarketHeight(window.innerHeight, responsiveToolboxHeight);
     try {
       const raw = window.localStorage.getItem(layoutStorageKey);
       if (raw) {
@@ -516,8 +641,17 @@ export default function Page() {
         if (typeof saved.showToolbox === "boolean") setShowToolbox(saved.showToolbox);
         if (typeof saved.toolboxExpanded === "boolean") setToolboxExpanded(saved.toolboxExpanded);
         if (typeof saved.leftWidth === "number" && Number.isFinite(saved.leftWidth)) setLeftWidth(Math.min(900, Math.max(260, saved.leftWidth)));
-        if (typeof saved.marketHeight === "number" && Number.isFinite(saved.marketHeight)) setMarketHeight(Math.min(1200, Math.max(160, saved.marketHeight)));
-        if (typeof saved.toolboxHeight === "number" && Number.isFinite(saved.toolboxHeight)) setToolboxHeight(Math.min(700, Math.max(120, saved.toolboxHeight)));
+        const nextToolboxHeight = typeof saved.toolboxHeight === "number" && Number.isFinite(saved.toolboxHeight)
+          ? Math.min(responsiveToolboxHeight, Math.max(180, saved.toolboxHeight))
+          : responsiveToolboxHeight;
+        setToolboxHeight(nextToolboxHeight);
+        const maxMarketHeight = defaultMarketHeight(window.innerHeight, nextToolboxHeight);
+        setMarketHeight(typeof saved.marketHeight === "number" && Number.isFinite(saved.marketHeight)
+          ? Math.min(maxMarketHeight, Math.max(160, saved.marketHeight))
+          : maxMarketHeight);
+      } else {
+        setToolboxHeight(responsiveToolboxHeight);
+        setMarketHeight(responsiveMarketHeight);
       }
     } catch {
       // Keep the default layout when browser storage is unavailable or malformed.
@@ -526,22 +660,20 @@ export default function Page() {
     }
   }, []);
   useEffect(() => {
+    const resizeLayout = () => {
+      const nextToolboxHeight = defaultToolboxHeight(window.innerHeight);
+      setToolboxHeight(nextToolboxHeight);
+      setMarketHeight(defaultMarketHeight(window.innerHeight, nextToolboxHeight));
+    };
+    window.addEventListener("resize", resizeLayout);
+    return () => window.removeEventListener("resize", resizeLayout);
+  }, []);
+  useEffect(() => {
     if (!layoutReady) return;
     try {
       window.localStorage.setItem(layoutStorageKey, JSON.stringify({ showMarket, showNavigator, showToolbox, toolboxExpanded, leftWidth, marketHeight, toolboxHeight }));
     } catch { /* Storage may be unavailable in private browsing. */ }
   }, [layoutReady, showMarket, showNavigator, showToolbox, toolboxExpanded, leftWidth, marketHeight, toolboxHeight]);
-  useEffect(() => {
-    let cancelled = false;
-    Promise.all(chartSymbols.map(async name => {
-      const chartTf: Timeframe = name === activeChart ? tf : name === "EURUSD" ? "M5" : "H1";
-      try { return [name, await service.getCandles(name, chartTf, 600)] as const; }
-      catch { return [name, []] as const; }
-    })).then(series => {
-      if (!cancelled) setChartSeries(Object.fromEntries(series));
-    });
-    return () => { cancelled = true; };
-  }, [chartSymbols, activeChart, tf]);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
@@ -611,6 +743,7 @@ export default function Page() {
   const onMenuItem = (item: string) => {
     setOpenMenu(null);
     if (item.startsWith("New Order")) return openOrder();
+    if (item.startsWith("Paper Bot Inputs")) { setDialog("bot-inputs"); return; }
     if (item.startsWith("New Chart")) { setNewChartSymbol(symbol); setDialog("chart"); return; }
     if (item.startsWith("Indicator List")) { setIndicatorChoice(indicators[activeChart] ?? "None"); setDialog("indicator"); return; }
     if (item.startsWith("Market Watch")) { setShowMarket(value => !value); return; }
@@ -693,8 +826,9 @@ export default function Page() {
         algoTrading={paperBotEnabled}
         onAlgoTradingChange={setPaperBotEnabled}
         onOpenOrder={openOrder}
+        onOpenBotSettings={() => setDialog("bot-inputs")}
         onZoomIn={() => setZoom(value => Math.max(24, value - 12))}
-        onZoomOut={() => setZoom(value => Math.min(120, value + 12))}
+        onZoomOut={() => setZoom(value => Math.min(600, value + 12))}
       />
 
       <section
@@ -710,18 +844,17 @@ export default function Page() {
           {showMarket && showNavigator && <div className="splitter horizontal" role="separator" aria-orientation="horizontal" aria-label="Resize Market Watch and Navigator" onPointerDown={event => { event.preventDefault(); resizeKind.current = "market"; document.body.classList.add("resizing-panels"); }} />}
           {showNavigator && <section className="navigator">
             <h2>Navigator <button type="button" aria-label="Close Navigator" onClick={() => setShowNavigator(false)}>×</button></h2>
-            <div className="navigator-chat-actions">
-              <button type="button" className="navigator-new-chat" onClick={() => { setNavigatorTab("Chats"); setChatSearch(""); }}>
-                <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 12.8 12.9 2.9l2.2 2.2-9.9 9.9-3 .8zM10.9 4.9l2.2 2.2M3 12.8l2.2 2.2" /></svg>
-                <span>New chat</span>
-              </button>
-              <label className="navigator-search">
-                <svg viewBox="0 0 18 18" aria-hidden="true"><circle cx="7.5" cy="7.5" r="4.8" /><path d="m11.2 11.2 4 4" /></svg>
-                <input aria-label="Search chats" placeholder="Search chats" value={chatSearch} onChange={event => setChatSearch(event.target.value)} />
-              </label>
-            </div>
-            <div className="navigator-chat-space" />
-            <footer>{(["Common", "Favorites", "Chats"] as NavigatorTab[]).map(tab => <button type="button" className={navigatorTab === tab ? "selected" : ""} onClick={() => setNavigatorTab(tab)} key={tab}>{tab}</button>)}</footer>
+            <button type="button" className="navigator-new-chat" onClick={() => setNavigatorTab("Chats")}>
+              <svg viewBox="0 0 18 18" aria-hidden="true"><path d="M3 12.8 12.9 2.9l2.2 2.2-9.9 9.9-3 .8zM10.9 4.9l2.2 2.2M3 12.8l2.2 2.2" /></svg>
+              <span>New chat</span>
+            </button>
+            {navigatorTab === "Common" ? <div className="navigator-tree">
+              <details open><summary>Accounts</summary><span className="navigator-leaf">Demo #{account?.login ?? 10547291} — {account?.server ?? "Tradex-Demo"}</span></details>
+              <details open><summary>Expert Advisors</summary><button type="button" className="navigator-leaf" onClick={() => setDialog("bot-inputs")}>Paper EMA(9/21) Bot — mock only</button></details>
+              <details><summary>Indicators</summary><span className="navigator-leaf">Moving Average</span><span className="navigator-leaf">MACD</span><span className="navigator-leaf">CCI</span></details>
+              <details><summary>Scripts</summary><span className="navigator-leaf">No scripts loaded</span></details>
+            </div> : <div className="navigator-chat-space" />}
+            <footer>{(["Common", "Favorites", "Chats"] as NavigatorTab[]).map(name => <button type="button" className={navigatorTab === name ? "selected" : ""} onClick={() => setNavigatorTab(name)} key={name}>{name}</button>)}</footer>
           </section>}
         </aside>}
         {(showMarket || showNavigator) && <div className="splitter vertical" role="separator" aria-orientation="vertical" aria-label="Resize left panels and charts" onPointerDown={event => { event.preventDefault(); resizeKind.current = "left"; document.body.classList.add("resizing-panels"); }} />}
@@ -735,7 +868,7 @@ export default function Page() {
                   <button type="button" aria-label={`${maximizedChart === name ? "Restore" : "Maximize"} ${name} chart`} onClick={event => { event.stopPropagation(); setMaximizedChart(current => current === name ? null : name); }}>□</button>
                   <button type="button" aria-label={`Close ${name} chart`} onClick={event => { event.stopPropagation(); closeChart(name); }}>×</button>
                 </span></h3>
-                <Chart name={name} timeframe={chartTf} candles={name === activeChart ? candles : chartSeries[name] ?? []} indicator={indicators[name]} chartType={chartType} zoom={zoom} grid={grid} onActivate={() => pickSymbol(name)} />
+                <Chart name={name} timeframe={chartTf} indicator={indicators[name]} chartType={chartType} zoom={zoom} grid={grid} onActivate={() => pickSymbol(name)} />
               </article>
             );
           })}</div>
@@ -747,10 +880,11 @@ export default function Page() {
         {showToolbox && <div className="splitter toolbox-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize Toolbox" onPointerDown={event => { event.preventDefault(); resizeKind.current = "toolbox"; document.body.classList.add("resizing-panels"); }} />}
         {showToolbox && <div className="toolbox-slot" style={{ gridColumn: "1 / -1", gridRow: "3" }}><Toolbox tab={toolboxTab} onTab={tab => { setToolboxTab(tab); setToolboxExpanded(true); }} expanded={toolboxExpanded} onToggle={() => setToolboxExpanded(value => !value)} onCloseDock={() => setShowToolbox(false)} account={account} positions={positions} pending={pending} history={history} symbols={symbols} ticks={ticks} journal={journal} onClose={id => void run(() => close(id))} onModify={(id, sl, tp) => void run(() => modify(id, sl, tp))} onCancel={id => void run(() => cancel(id))} /></div>}
       </section>
-      <footer className="status"><span>For Help, press F1</span><span>Default</span><span className="status-connection" aria-label="Connection speed 92 / 2 Kb"><svg viewBox="0 0 16 14" aria-hidden="true"><path d="M1 13V10h2v3m2 0V7h2v6m2 0V4h2v9m2 0V1h2v12" /></svg><span>92 / 2 Kb</span></span></footer>
+      <footer className="status"><span>For Help, press F1</span><span>Default</span><span className="status-connection" aria-label="Connection speed 0 / 0 Kb"><svg viewBox="0 0 16 14" aria-hidden="true"><path d="M1 13V10h2v3m2 0V7h2v6m2 0V4h2v9m2 0V1h2v12" /></svg><span>0 / 0 Kb</span></span></footer>
 
       {errorMessage && <div className="terminal-error" role="alert">{errorMessage}<button type="button" onClick={() => setErrorMessage("")}>×</button></div>}
       {dialog === "order" && <OrderDialog symbol={activeChart} initialType={initialOrderType} symbols={symbols} ticks={ticks} onClose={() => setDialog(null)} onSubmit={submitOrder} />}
+      {dialog === "bot-inputs" && <PaperBotInputsDialog settings={paperBotSettings} symbols={symbols} onClose={() => setDialog(null)} onSave={setPaperBotSettings} onReset={() => void run(async () => { await resetPaperDemo(); setDialog(null); })} />}
       {dialog === "chart" && <div className="dialog-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) setDialog(null); }}>
         <section className="terminal-dialog" role="dialog" aria-modal="true" aria-labelledby="chart-dialog-title">
           <header><b id="chart-dialog-title">New Chart</b><button type="button" onClick={() => setDialog(null)}>×</button></header>

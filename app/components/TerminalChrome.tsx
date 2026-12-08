@@ -158,6 +158,12 @@ function createToolbarGroups(
       item("level", "Signal level", "level", "green"),
       item("latency", "Connection latency", "latency", "text"),
     ],
+    [
+      item("right-market", "Market", "shopping-bag", "yellow"),
+      item("right-signals", "Signals", "sparkle", "blue"),
+      item("right-vps", "VPS", "cloud", "green"),
+      item("right-tester", "Tester", "chart-windows", "cyan"),
+    ],
   ];
 }
 
@@ -279,7 +285,7 @@ export function ToolbarButton({ item, isOpen, onClick, onToggleDropdown, onSelec
   );
 }
 
-export function Toolbar({ chartType, onChartTypeChange, autoScroll, onAutoScrollChange, chartShift, onChartShiftChange, algoTrading, onAlgoTradingChange, onOpenOrder, onZoomIn, onZoomOut }: {
+export function Toolbar({ chartType, onChartTypeChange, autoScroll, onAutoScrollChange, chartShift, onChartShiftChange, algoTrading, onAlgoTradingChange, onOpenOrder, onOpenBotSettings, onZoomIn, onZoomOut }: {
   chartType: ChartDisplayType;
   onChartTypeChange(type: ChartDisplayType): void;
   autoScroll: boolean;
@@ -289,6 +295,7 @@ export function Toolbar({ chartType, onChartTypeChange, autoScroll, onAutoScroll
   algoTrading: boolean;
   onAlgoTradingChange(value: boolean): void;
   onOpenOrder(): void;
+  onOpenBotSettings(): void;
   onZoomIn(): void;
   onZoomOut(): void;
 }) {
@@ -334,6 +341,7 @@ export function Toolbar({ chartType, onChartTypeChange, autoScroll, onAutoScroll
           })}
         </ToolbarGroup>
       ))}
+      <button type="button" className="toolbar-extra-button" onClick={onOpenBotSettings}>EA Inputs</button>
     </div>
   );
 }

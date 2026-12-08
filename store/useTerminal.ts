@@ -1,57 +1,27 @@
 import { create } from "zustand";
 import { service } from "@/services";
 import type { Account, Candle, Deal, JournalEntry, OrderRequest, PendingOrder, Position, Side, SymbolInfo, Tick, Timeframe } from "@/types";
-
-const PAPER_BOT_VOLUME = 0.01;
-const FAST_EMA_PERIOD = 9;
-const SLOW_EMA_PERIOD = 21;
-
-interface EmaTracker {
-  fast: number;
-  slow: number;
-  samples: number;
-}
-
-function nextEma(previous: number, price: number, period: number) {
-  return previous + (2 / (period + 1)) * (price - previous);
-}
+import { DEFAULT_PAPER_BOT_SETTINGS, decidePaperBot, FAST_EMA_PERIOD, SLOW_EMA_PERIOD, type PaperBotSettings } from "./paperBotStrategy";
 
 interface State {
   symbols: SymbolInfo[]; ticks: Record<string, Tick>; symbol: string; tf: Timeframe; candles: Candle[];
   account: Account | null; positions: Position[]; pending: PendingOrder[]; history: Deal[]; journal: JournalEntry[];
-  paperBotEnabled: boolean;
+  paperBotEnabled: boolean; paperBotSettings: PaperBotSettings;
   init(): () => void; setSymbol(s: string): Promise<void>; setTf(tf: Timeframe): Promise<void>;
   order(r: OrderRequest): Promise<void>; modify(id: number, sl: number, tp: number): Promise<void>; close(id: number): Promise<void>; cancel(id: number): Promise<void>;
   refreshTrading(): Promise<void>;
   setPaperBotEnabled(enabled: boolean): void;
+  setPaperBotSettings(settings: PaperBotSettings): void;
+  resetPaperDemo(): Promise<void>;
 }
 
 export const useTerminal = create<State>((set, get) => {
-  const trackers = new Map<string, EmaTracker>();
+  const processedBars = new Map<string, number>();
   const ordersInFlight = new Set<string>();
 
   const evaluatePaperBot = (tick: Tick, info: SymbolInfo) => {
-    const price = (tick.bid + tick.ask) / 2;
-    const tracker = trackers.get(tick.symbol);
-    if (!tracker) {
-      trackers.set(tick.symbol, { fast: price, slow: price, samples: 1 });
-      return;
-    }
-
-    const previousDifference = tracker.fast - tracker.slow;
-    const fast = nextEma(tracker.fast, price, FAST_EMA_PERIOD);
-    const slow = nextEma(tracker.slow, price, SLOW_EMA_PERIOD);
-    const samples = tracker.samples + 1;
-    trackers.set(tick.symbol, { fast, slow, samples });
-    if (samples < SLOW_EMA_PERIOD) return;
-
-    const difference = fast - slow;
-    const side: Side | null = previousDifference <= 0 && difference > 0
-      ? "buy"
-      : previousDifference >= 0 && difference < 0
-        ? "sell"
-        : null;
-    if (!side || ordersInFlight.has(tick.symbol)) return;
+    const settings = get().paperBotSettings;
+    if (tick.symbol !== settings.symbol || ordersInFlight.has(tick.symbol)) return;
 
     ordersInFlight.add(tick.symbol);
     void (async () => {
@@ -60,27 +30,46 @@ export const useTerminal = create<State>((set, get) => {
           throw new Error("The EMA bot is restricted to the simulated trading service.");
         }
         if (!get().paperBotEnabled) return;
-        const openPositions = await service.getPositions();
-        if (!get().paperBotEnabled || openPositions.some(position => position.symbol === tick.symbol)) return;
+        const [candles, openPositions] = await Promise.all([
+          service.getCandles(settings.symbol, settings.timeframe, 600),
+          service.getPositions(),
+        ]);
+        if (!get().paperBotEnabled) return;
+        const currentSettings = get().paperBotSettings;
+        if (currentSettings.symbol !== settings.symbol || currentSettings.timeframe !== settings.timeframe) return;
+        const closedCandles = candles.slice(0, -1);
+        const latestClosedCandle = closedCandles[closedCandles.length - 1];
+        if (!latestClosedCandle || processedBars.get(settings.symbol) === latestClosedCandle.t) return;
+        processedBars.set(settings.symbol, latestClosedCandle.t);
 
+        const spreadPoints = (tick.ask - tick.bid) / info.point;
+        const decision = decidePaperBot(closedCandles, openPositions, currentSettings, spreadPoints);
+        if (decision.action === "hold") {
+          set(state => ({
+            journal: [{
+              time: Date.now(),
+              message: `Paper bot: HOLD ${settings.symbol} — ${decision.reason}`,
+            }, ...state.journal],
+          }));
+          return;
+        }
+
+        const side: Side = decision.action;
         const entry = side === "buy" ? tick.ask : tick.bid;
-        const spread = tick.ask - tick.bid;
-        const stopDistance = Math.max(info.point * 100, spread * 20);
-        const targetDistance = Math.max(info.point * 200, spread * 40);
         const roundPrice = (value: number) => Number(value.toFixed(info.digits));
         const request: OrderRequest = {
-          symbol: tick.symbol,
+          symbol: settings.symbol,
           type: side,
-          volume: PAPER_BOT_VOLUME,
-          sl: roundPrice(entry + (side === "buy" ? -stopDistance : stopDistance)),
-          tp: roundPrice(entry + (side === "buy" ? targetDistance : -targetDistance)),
+          volume: currentSettings.volume,
+          sl: roundPrice(entry + (side === "buy" ? -info.point * currentSettings.stopLossPoints : info.point * currentSettings.stopLossPoints)),
+          tp: roundPrice(entry + (side === "buy" ? info.point * currentSettings.takeProfitPoints : -info.point * currentSettings.takeProfitPoints)),
           comment: `Paper EMA(${FAST_EMA_PERIOD}/${SLOW_EMA_PERIOD}) bot`,
         };
         await get().order(request);
         set(state => ({
           journal: [{
             time: Date.now(),
-            message: `Paper bot: EMA(${FAST_EMA_PERIOD}/${SLOW_EMA_PERIOD}) ${side} ${PAPER_BOT_VOLUME} ${tick.symbol}; SL ${request.sl}, TP ${request.tp}`,
+            message: `Paper bot: ${side.toUpperCase()} ${currentSettings.volume} ${settings.symbol}; ${decision.reason} SL ${request.sl}, TP ${request.tp}`,
           }, ...state.journal],
         }));
       } catch (reason) {
@@ -106,8 +95,10 @@ export const useTerminal = create<State>((set, get) => {
     history: [],
     journal: [],
     paperBotEnabled: false,
+    paperBotSettings: DEFAULT_PAPER_BOT_SETTINGS,
     init() {
       let off = () => {};
+      service.setReplaySpeed?.(get().paperBotSettings.replaySpeed);
       service.getSymbols().then(async symbols => {
         set({ symbols });
         off = service.subscribeTicks(symbols.map(item => item.name), tick => {
@@ -181,16 +172,40 @@ export const useTerminal = create<State>((set, get) => {
         }));
         return;
       }
-      trackers.clear();
+      processedBars.clear();
       set(state => ({
         paperBotEnabled: enabled,
         journal: [{
           time: Date.now(),
           message: enabled
-            ? `Paper EMA(${FAST_EMA_PERIOD}/${SLOW_EMA_PERIOD}) bot started: max ${PAPER_BOT_VOLUME} lot, one position per symbol, stop-loss and take-profit required.`
+            ? `Paper EMA(9/21) bot started on ${state.paperBotSettings.symbol} ${state.paperBotSettings.timeframe}: ${state.paperBotSettings.volume} lot, SL ${state.paperBotSettings.stopLossPoints} points, TP ${state.paperBotSettings.takeProfitPoints} points, max ${state.paperBotSettings.maxOpenPositions} position(s), spread <= ${state.paperBotSettings.maxSpreadPoints} points.`
             : "Paper trading bot stopped. Existing simulated positions remain open.",
         }, ...state.journal],
       }));
+    },
+    setPaperBotSettings(settings) {
+      service.setReplaySpeed?.(settings.replaySpeed);
+      processedBars.clear();
+      set(state => ({
+        paperBotSettings: settings,
+        journal: [{
+          time: Date.now(),
+          message: `Paper bot inputs updated: ${settings.symbol} ${settings.timeframe}, ${settings.volume} lot, SL ${settings.stopLossPoints}, TP ${settings.takeProfitPoints}, max ${settings.maxOpenPositions}, spread <= ${settings.maxSpreadPoints} points, replay ${settings.replaySpeed}x.`,
+        }, ...state.journal],
+      }));
+    },
+    async resetPaperDemo() {
+      if (service.executionMode !== "simulation" || !service.resetSimulation) {
+        throw new Error("Reset is only available for the mock simulation service.");
+      }
+      processedBars.clear();
+      set(state => ({
+        paperBotEnabled: false,
+        journal: [{ time: Date.now(), message: "Paper bot stopped and simulated demo account reset to 10,000.00." }, ...state.journal],
+      }));
+      await service.resetSimulation();
+      await get().refreshTrading();
+      await get().setSymbol(get().symbol);
     },
   };
 });

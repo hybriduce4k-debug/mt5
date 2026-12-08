@@ -63,3 +63,5 @@ The operations map directly to `MarketDataService`: `getSymbols`,
 `placeOrder`, `modifyPosition`, `closePosition`, `cancelPending`, and
 `subscribeTicks`. Order placement and position mutations must be authorized
 and validated on the server; the mock adapter is for UI development only.
+Replay speed and demo reset are optional mock-service controls and are not
+part of the server adapter contract.

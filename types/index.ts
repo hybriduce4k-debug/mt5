@@ -8,6 +8,6 @@ export interface Candle { t: number; o: number; h: number; l: number; c: number 
 export interface Position { id: number; symbol: string; type: Side; volume: number; price: number; sl: number; tp: number; time: number; trail?: boolean; comment?: string }
 export interface PendingOrder { id: number; symbol: string; type: PendingType; volume: number; price: number; sl: number; tp: number; time: number }
 export interface Deal extends Position { closePrice: number; closeTime: number; profit: number }
-export interface Account { login: number; server: string; balance: number; equity: number; margin: number; freeMargin: number; marginLevel: number; profit: number }
+export interface Account { login: number; server: string; accountKind: "demo"; balance: number; equity: number; margin: number; freeMargin: number; marginLevel: number; profit: number }
 export interface OrderRequest { symbol: string; type: Side | PendingType; volume: number; price?: number; sl?: number; tp?: number; comment?: string }
 export interface JournalEntry { time: number; message: string }

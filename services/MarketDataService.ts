@@ -13,4 +13,6 @@ export interface MarketDataService {
   modifyPosition(id: number, sl: number, tp: number): Promise<void>;
   closePosition(id: number): Promise<Deal>;
   cancelPending(id: number): Promise<void>;
+  setReplaySpeed?(speed: number): void;
+  resetSimulation?(): Promise<void>;
 }
